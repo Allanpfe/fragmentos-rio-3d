@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Fragmentos de Vegetação 3D · Centro (AP1) · LiDAR IPP</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #14171c; font-family: "Helvetica Neue", "Segoe UI", Arial, sans-serif; color: #f4f4f5; }
+  #c { width: 100%; height: 100%; display: block; }
+  #ui {
+    position: fixed; top: 16px; left: 16px; z-index: 10; width: 315px;
+    background: rgba(18, 21, 26, 0.92); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 10px; padding: 14px 16px; backdrop-filter: blur(8px);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  h1 { font-family: Georgia, "Times New Roman", serif; font-size: 16.5px; margin-bottom: 4px; color: #fff; }
+  .sub { font-size: 11.5px; color: #a1a1aa; margin-bottom: 10px; line-height: 1.35; }
+  .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #a1a1aa; margin: 10px 0 6px; display: flex; justify-content: space-between; }
+  select {
+    width: 100%; background: #232832; color: #fff; border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 6px; padding: 8px 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; outline: none;
+  }
+  select:focus { border-color: #e07a38; }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  button {
+    background: #232832; color: #e4e4e7; border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 6px; padding: 7px 8px; font-size: 12px; cursor: pointer; font-weight: 600;
+  }
+  button:hover { background: #2d3442; }
+  button.active { background: #e07a38; color: #111; border-color: #e07a38; }
+  input[type=range] { width: 100%; accent-color: #e07a38; cursor: pointer; }
+  .leg { margin-top: 10px; font-size: 11px; color: #d4d4d8; line-height: 1.5; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+  .hint { margin-top: 10px; font-size: 10.5px; color: #71717a; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px; }
+  #ui.collapsed { width: auto; padding: 8px 12px; }
+  #ui.collapsed .ui-body { display: none; }
+  .ui-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  #btn-toggle-ui { padding: 4px 9px; font-size: 11px; flex-shrink: 0; }
+  @media (max-width: 600px) {
+    #ui { top: 10px; left: 10px; right: 10px; width: auto; max-width: calc(100vw - 20px); padding: 11px 13px; }
+    #ui.collapsed { right: auto; }
+  }
+</style>
+<script src="./vendor/three.min.js"></script>
+<script src="./vendor/OrbitControls.js"></script>
+<script src="./models/catalog.js"></script>
+<script src="./campo_santana_pts.js"></script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div class="ui-head">
+    <h1 id="title">Fragmentos de Vegetação · 3D</h1>
+    <button id="btn-toggle-ui" title="Recolher/Mostrar menu">Ocultar</button>
+  </div>
+  <div class="ui-body">
+  <div class="sub" id="stats">Carregando LiDAR...</div>
+
+  <div class="lbl"><span>Fragmento de Vegetação</span></div>
+  <select id="sel-model"></select>
+
+  <div class="lbl"><span>Modo de Cor / Camada</span></div>
+  <div class="btns">
+    <button id="m-rgb" class="active">Cor Real (RGB)</button>
+    <button id="m-chm">Altura (CHM)</button>
+    <button id="m-cls">Classificação</button>
+    <button id="m-mdt">Só Terreno (MDT)</button>
+  </div>
+
+  <div class="lbl"><span>Tamanho do Ponto</span><span id="v-sz">2.0</span></div>
+  <input type="range" id="rng-sz" min="0.8" max="5.0" step="0.2" value="2.0" />
+
+  <div class="lbl"><span>Exagero Vertical</span><span id="v-ex">1.2x</span></div>
+  <input type="range" id="rng-ex" min="0.5" max="3.0" step="0.1" value="1.2" />
+
+  <div class="btns" style="margin-top:10px;">
+    <button id="btn-bg">Fundo Claro/Escuro</button>
+    <button id="btn-rst">Resetar Câmera</button>
+  </div>
+
+  <div class="leg" id="legend"></div>
+  <div class="hint">Arraste/1 dedo: girar · Scroll/pinça: zoom · 2 dedos: mover</div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const CATALOG = window.RIO_3D_CATALOG || [];
+  const selModel = document.getElementById('sel-model');
+  CATALOG.forEach((item, idx) => {
+    const opt = document.createElement('option');
+    opt.value = idx;
+    opt.textContent = item.name;
+    selModel.appendChild(opt);
+  });
+
+  function b64ToArr(b64, TypedArr) {
+    const bin = atob(b64), len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new TypedArr(bytes.buffer);
+  }
+
+  const canvas = document.getElementById('c');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  const scene = new THREE.Scene();
+  let darkBg = true;
+  scene.background = new THREE.Color(0x14171c);
+
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 5000);
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+
+  const mat = new THREE.PointsMaterial({ size: 2.0, vertexColors: true, sizeAttenuation: true });
+  let points = null;
+  let curData = null;
+  let curEntry = CATALOG[0];
+  let curMode = 'rgb';
+  let curExag = 1.2;
+
+  function applyColorMode(mode) {
+    curMode = mode;
+    ['m-rgb','m-chm','m-cls','m-mdt'].forEach(id => document.getElementById(id).classList.remove('active'));
+    document.getElementById('m-' + mode).classList.add('active');
+    if (!points || !curData) return;
+
+    const { N, py, chm, cls, rgb } = curData;
+    const geo = points.geometry;
+    const pAttr = geo.attributes.position;
+    const cAttr = geo.attributes.color;
+    const col = cAttr.array;
+
+    for (let i = 0; i < N; i++) {
+      let visibleY = py[i];
+      if (mode === 'mdt') {
+        if (cls[i] !== 2) visibleY = -9999;
+        const t = Math.min(1, Math.max(0, py[i] / 12.0));
+        col[i*3] = 0.35 + 0.45 * t; col[i*3+1] = 0.28 + 0.32 * t; col[i*3+2] = 0.20 + 0.15 * t;
+      } else if (mode === 'rgb') {
+        col[i*3] = rgb[i*3] / 255; col[i*3+1] = rgb[i*3+1] / 255; col[i*3+2] = rgb[i*3+2] / 255;
+      } else if (mode === 'chm') {
+        const h = Math.min(1, chm[i] / 28.0);
+        if (h < 0.05) { col[i*3]=0.45; col[i*3+1]=0.42; col[i*3+2]=0.38; }
+        else if (h < 0.4) { const u=(h-0.05)/0.35; col[i*3]=0.25+0.15*u; col[i*3+1]=0.55+0.25*u; col[i*3+2]=0.45-0.15*u; }
+        else { const u=(h-0.4)/0.6; col[i*3]=0.40+0.55*u; col[i*3+1]=0.80-0.25*u; col[i*3+2]=0.30-0.20*u; }
+      } else if (mode === 'cls') {
+        const c = cls[i];
+        if (c === 2) { col[i*3]=0.58; col[i*3+1]=0.48; col[i*3+2]=0.36; }
+        else if (c === 3 || c === 4) { col[i*3]=0.52; col[i*3+1]=0.78; col[i*3+2]=0.42; }
+        else if (c === 5) { col[i*3]=0.14; col[i*3+1]=0.58; col[i*3+2]=0.34; }
+        else if (c === 6) { col[i*3]=0.88; col[i*3+1]=0.32; col[i*3+2]=0.24; }
+        else { col[i*3]=0.85; col[i*3+1]=0.78; col[i*3+2]=0.35; }
+      }
+      pAttr.array[i*3+1] = visibleY;
+    }
+    pAttr.needsUpdate = true;
+    cAttr.needsUpdate = true;
+
+    const leg = document.getElementById('legend');
+    if (mode === 'rgb') leg.innerHTML = 'Cores reais captadas no aerolevantamento LiDAR/Ortofoto.';
+    else if (mode === 'chm') leg.innerHTML = '<span class="dot" style="background:#736b61"></span>Solo (0 m) · <span class="dot" style="background:#66cc99"></span>Copa média · <span class="dot" style="background:#f28c1a"></span>Copas altas (25+ m)';
+    else if (mode === 'cls') leg.innerHTML = '<span class="dot" style="background:#947a5c"></span>Solo · <span class="dot" style="background:#85c76b"></span>Veg. baixa/média · <span class="dot" style="background:#249457"></span>Dossel alto · <span class="dot" style="background:#e0523d"></span>Edificações';
+    else leg.innerHTML = 'Apenas pontos classificados como solo (MDT).';
+  }
+
+  function mountModel(entry, raw) {
+    curEntry = entry;
+    const N = raw.n;
+    const px = b64ToArr(raw.px, Float32Array);
+    const py = b64ToArr(raw.py, Float32Array);
+    const pz = b64ToArr(raw.pz, Float32Array);
+    const chm = b64ToArr(raw.chm, Float32Array);
+    const cls = b64ToArr(raw.cls, Uint8Array);
+    const rgb = b64ToArr(raw.rgb, Uint8Array);
+    curData = { N, px, py, pz, chm, cls, rgb };
+
+    if (points) {
+      scene.remove(points);
+      points.geometry.dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(N * 3);
+    const col = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      pos[i*3] = px[i]; pos[i*3+1] = py[i]; pos[i*3+2] = pz[i];
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+    points = new THREE.Points(geo, mat);
+    points.scale.y = curExag;
+    scene.add(points);
+
+    document.getElementById('title').textContent = entry.name.split('·')[1]?.trim() || entry.name;
+    document.getElementById('stats').textContent = `${entry.subtitle} · ${N.toLocaleString('pt-BR')} pts (${raw.total_pts.toLocaleString('pt-BR')} totais)`;
+
+    camera.position.set(entry.cam[0], entry.cam[1], entry.cam[2]);
+    controls.target.set(entry.target[0], entry.target[1], entry.target[2]);
+    controls.update();
+
+    applyColorMode(curMode);
+  }
+
+  function loadModelIndex(idx) {
+    const entry = CATALOG[idx];
+    if (!entry) return;
+    if (window[entry.var]) {
+      mountModel(entry, window[entry.var]);
+      return;
+    }
+    document.getElementById('stats').textContent = `Carregando ${entry.name}...`;
+    const s = document.createElement('script');
+    s.src = entry.src;
+    s.onload = () => mountModel(entry, window[entry.var]);
+    s.onerror = () => { document.getElementById('stats').textContent = 'Erro ao carregar ' + entry.src; };
+    document.head.appendChild(s);
+  }
+
+  selModel.onchange = e => loadModelIndex(Number(e.target.value));
+  loadModelIndex(0);
+
+  document.getElementById('m-rgb').onclick = () => applyColorMode('rgb');
+  document.getElementById('m-chm').onclick = () => applyColorMode('chm');
+  document.getElementById('m-cls').onclick = () => applyColorMode('cls');
+  document.getElementById('m-mdt').onclick = () => applyColorMode('mdt');
+
+  document.getElementById('rng-sz').oninput = e => {
+    mat.size = Number(e.target.value);
+    document.getElementById('v-sz').textContent = mat.size.toFixed(1);
+  };
+  document.getElementById('rng-ex').oninput = e => {
+    curExag = Number(e.target.value);
+    if (points) points.scale.y = curExag;
+    document.getElementById('v-ex').textContent = curExag.toFixed(1) + 'x';
+  };
+  document.getElementById('btn-bg').onclick = () => {
+    darkBg = !darkBg;
+    scene.background = new THREE.Color(darkBg ? 0x14171c : 0xe8e2d5);
+  };
+  document.getElementById('btn-rst').onclick = () => {
+    if (!curEntry) return;
+    camera.position.set(curEntry.cam[0], curEntry.cam[1], curEntry.cam[2]);
+    controls.target.set(curEntry.target[0], curEntry.target[1], curEntry.target[2]);
+    controls.update();
+  };
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  const uiEl = document.getElementById('ui');
+  const btnTog = document.getElementById('btn-toggle-ui');
+  btnTog.onclick = () => {
+    const col = uiEl.classList.toggle('collapsed');
+    btnTog.textContent = col ? 'Menu' : 'Ocultar';
+  };
+  if (window.innerWidth <= 600) {
+    uiEl.classList.add('collapsed');
+    btnTog.textContent = 'Menu';
+  }
+
+  function animate() {
+    requestAnimationFrame(animate);
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  animate();
+})();
+</script>
+</body>
+</html>
